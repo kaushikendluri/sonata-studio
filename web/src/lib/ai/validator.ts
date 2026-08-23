@@ -13,7 +13,7 @@
  */
 
 import type { ProjectDoc } from "@/lib/types";
-import { EFFECT_DEFS, paramDef, enumDef } from "@/lib/audio/effects";
+import { EFFECT_DEFS, paramDef, enumDef, isAutomatable } from "@/lib/audio/effects";
 import { INSTRUMENT_DEFS } from "@/lib/audio/instruments";
 import { NOTE_NAMES } from "@/lib/types";
 import { formatTime } from "@/lib/project";
@@ -538,6 +538,14 @@ export function validateAction(doc: ProjectDoc, raw: unknown): ValidationResult 
         if (!fx) return { ok: false, reason: `"${t.name}" has no effect ${m[1]}` };
         if (!paramDef(fx.type, m[2])) {
           return { ok: false, reason: `${fx.type} has no parameter "${m[2]}"` };
+        }
+        if (!isAutomatable(fx.type, m[2])) {
+          return {
+            ok: false,
+            reason:
+              `${fx.type} "${m[2]}" cannot be automated — it rebuilds the effect's node ` +
+              `graph rather than driving an AudioParam, so a lane on it would not survive a bounce`,
+          };
         }
       }
       action.points = action.points

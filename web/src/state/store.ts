@@ -29,6 +29,8 @@ import {
 } from "@/lib/project";
 import { getEngine } from "@/lib/audio/engine";
 import { analyzeAudioBuffer } from "@/lib/audio/analysisClient";
+import { stretchRegion } from "@/lib/audio/stretchClient";
+import { encodeWav } from "@/lib/audio/encode";
 import { createEffect } from "@/lib/audio/effects";
 import { createInstrument } from "@/lib/audio/instruments";
 import * as ops from "@/lib/edit/operations";
@@ -190,6 +192,10 @@ interface StoreState {
   /* files & clips */
   importFiles(files: File[], trackId?: string, at?: number): Promise<void>;
   addMidiClip(trackId: string, start: number, duration: number): string | null;
+  processClipAudio(
+    clipId: string,
+    opts: { timeRatio?: number; semitones?: number },
+  ): Promise<void>;
   select(patch: Partial<Selection>): void;
   clearSelection(): void;
 
@@ -982,6 +988,148 @@ export const useStudio = create<StoreState>((set, get) => ({
       bottomPanel: "piano",
     }));
     return clip.id;
+  },
+
+  /**
+   * Time-stretch and/or pitch-shift a clip, preserving pitch and formants.
+   *
+   * This renders rather than setting a playback parameter. WSOLA cannot run inside the
+   * real-time graph, so the processed audio becomes a new file in the project and the
+   * clip points at it — the same thing a hardware-era engineer meant by "print it".
+   * The original file stays in the project, so undo restores it instantly and the
+   * source is never destroyed.
+   */
+  async processClipAudio(clipId, opts) {
+    const { doc } = get();
+    if (!doc) return;
+    const clip = doc.clips.find((c) => c.id === clipId);
+    if (!clip || clip.kind !== "audio") {
+      get().toast({ kind: "error", title: "Only audio clips can be processed", ttl: 4000 });
+      return;
+    }
+
+    const timeRatio = opts.timeRatio ?? 1;
+    const semitones = opts.semitones ?? 0;
+    if (Math.abs(timeRatio - 1) < 1e-6 && Math.abs(semitones) < 1e-6) return;
+
+    const engine = getEngine();
+    const ctx = await engine.ensureContext().catch(() => null);
+    const source = engine.getBuffer(clip.fileId);
+    if (!ctx || !source) {
+      get().toast({
+        kind: "error",
+        title: "Source audio is not loaded",
+        detail: "The clip's media could not be found, so it cannot be processed.",
+        ttl: 6000,
+      });
+      return;
+    }
+
+    const label =
+      semitones !== 0 && Math.abs(timeRatio - 1) > 1e-6
+        ? `Stretch ${timeRatio.toFixed(2)}× and shift ${semitones > 0 ? "+" : ""}${semitones} st`
+        : semitones !== 0
+          ? `Pitch shift ${semitones > 0 ? "+" : ""}${semitones} st`
+          : `Time-stretch ${timeRatio.toFixed(2)}×`;
+
+    const toastId = get().toast({
+      kind: "progress",
+      title: label,
+      detail: `Processing "${clip.name}"…`,
+      progress: 0.15,
+      ttl: 0,
+    });
+
+    try {
+      const rate = source.sampleRate;
+      const rateFactor = clip.playbackRate || 1;
+      const startSample = Math.floor(clip.offset * rate);
+      const endSample = Math.ceil((clip.offset + clip.duration * rateFactor) * rate);
+
+      const result = await stretchRegion(source, startSample, endSample, timeRatio, semitones);
+      if (!result.channels.length || result.channels[0].length === 0) {
+        throw new Error("Processing produced no audio");
+      }
+
+      const processed = ctx.createBuffer(
+        result.channels.length,
+        result.channels[0].length,
+        result.sampleRate,
+      );
+      for (let c = 0; c < result.channels.length; c++) {
+        processed.copyToChannel(result.channels[c], c);
+      }
+
+      const fileId = newId("aud");
+      const blob = encodeWav(processed, 32);
+      await repo.putBlob(fileId, blob);
+      engine.registerBuffer(fileId, processed);
+
+      const sourceName = doc.files.find((f) => f.id === clip.fileId)?.name ?? clip.name;
+      const suffix =
+        semitones !== 0 ? `${semitones > 0 ? "+" : ""}${semitones}st` : `${timeRatio.toFixed(2)}x`;
+
+      get().mutate(label, (d) => {
+        d.files.push({
+          id: fileId,
+          name: `${sourceName.replace(/\.[^.]+$/, "")} (${suffix}).wav`,
+          mimeType: "audio/wav",
+          byteLength: blob.size,
+          duration: processed.duration,
+          sampleRate: processed.sampleRate,
+          channels: processed.numberOfChannels,
+          peaks: null,
+          analysis: null,
+          createdAt: Date.now(),
+        });
+        const target = d.clips.find((c) => c.id === clipId);
+        if (target && target.kind === "audio") {
+          target.fileId = fileId;
+          target.offset = 0;
+          target.duration = processed.duration;
+          // the stretch is baked in, so the clip plays back at natural speed again
+          target.playbackRate = 1;
+          target.fadeIn = Math.min(target.fadeIn, processed.duration);
+          target.fadeOut = Math.min(target.fadeOut, processed.duration);
+        }
+      });
+
+      set((s) => ({
+        toasts: s.toasts.map((t) =>
+          t.id === toastId ? { ...t, detail: "Analyzing…", progress: 0.75 } : t,
+        ),
+      }));
+
+      const analysis = await analyzeAudioBuffer(processed);
+      get().mutate(
+        "Analyze processed clip",
+        (d) => {
+          const f = d.files.find((x) => x.id === fileId);
+          if (f) {
+            f.peaks = analysis.peaks;
+            f.analysis = analysis.analysis;
+          }
+        },
+        false,
+      );
+
+      get().dismissToast(toastId);
+      get().toast({
+        kind: "success",
+        title: `${label} applied`,
+        detail: `"${clip.name}" is now ${processed.duration.toFixed(2)}s. Undo restores the original.`,
+        ttl: 5000,
+      });
+      void get().saveNow();
+    } catch (err) {
+      get().dismissToast(toastId);
+      get().toast({
+        kind: "error",
+        title: `${label} failed`,
+        detail: err instanceof Error ? err.message : String(err),
+        ttl: 0,
+      });
+    }
   },
 
   select(patch) {

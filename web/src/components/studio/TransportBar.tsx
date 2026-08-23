@@ -24,6 +24,7 @@ import { useStudio } from "@/state/store";
 import { formatBarsBeats, formatTime } from "@/lib/project";
 import { NOTE_NAMES } from "@/lib/types";
 import { MasterMeter } from "./Meter";
+import { CollabBar } from "./CollabBar";
 import { ExportDialog } from "./ExportDialog";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 
@@ -211,6 +212,7 @@ export function TransportBar() {
 
       {/* ── right side ── */}
       <div className="ml-auto flex items-center gap-3">
+        <CollabBar />
         <EngineStatus />
         <MasterMeter />
 

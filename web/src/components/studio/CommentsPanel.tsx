@@ -146,8 +146,8 @@ export function CommentsPanel() {
         <div className="flex items-start gap-1.5 text-[9px] text-ink-600 leading-relaxed pt-1 border-t border-ink-800">
           <Users size={9} className="mt-0.5 shrink-0" />
           <span>
-            Single-user notes. Live multi-user presence needs the collaboration server —
-            see <code className="text-ink-500">server/</code> in the repo.
+            Notes are stored with the project and sync to anyone in the session. Start one
+            from the presence button in the transport bar.
           </span>
         </div>
       </div>

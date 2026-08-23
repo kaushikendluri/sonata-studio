@@ -7,11 +7,12 @@
  * bounce is measured from the actual bounce.
  */
 
-import type { AudioClip, MidiClip, ProjectDoc, Track } from "@/lib/types";
+import type { AudioClip, AutomationLane, MidiClip, ProjectDoc, Track } from "@/lib/types";
 import { MASTER_ID, syncGraph, type ChannelStrip } from "./graph";
 import { scheduleVoice } from "./instruments";
-import { evaluateTargetValue } from "./automation";
-import type { EffectContext } from "./effectNodes";
+import { evaluateTargetValue, parseTarget } from "./automation";
+import { isAutomatable } from "./effects";
+import type { EffectContext, ParamTarget } from "./effectNodes";
 
 export interface RenderOptions {
   /** null = whole project */
@@ -194,6 +195,30 @@ function bakeAutomation(
   const steps = Math.ceil((end - start) * AUTOMATION_RATE);
   if (steps <= 0) return;
 
+  /*
+   * Effect parameters are bound to their real AudioParams and ramped on the audio
+   * clock, exactly like volume and pan. Binding once outside the loop matters: `bind`
+   * walks the effect's node graph, and doing that 60 times a second per parameter
+   * would dominate render time on a long project.
+   */
+  const boundEffectLanes: { lane: AutomationLane; targets: ParamTarget[] }[] = [];
+  for (const lane of effectLanes) {
+    if (!lane.points.length) continue;
+    const parsed = parseTarget(lane.target, track);
+    if (!parsed?.effectId || !parsed.paramId) continue;
+    const entry = strip.effects.get(parsed.effectId);
+    if (!entry) continue;
+    const targets = entry.node.bind(parsed.paramId, effectCtx);
+    if (targets?.length) {
+      boundEffectLanes.push({ lane, targets });
+      // seed the parameter at its value at render start so the first ramp has an anchor
+      const first = evaluateTargetValue(lane, track, start);
+      if (first) {
+        for (const t of targets) t.param.setValueAtTime(t.map(first.value), 0);
+      }
+    }
+  }
+
   for (let i = 0; i <= steps; i++) {
     const tl = start + i / AUTOMATION_RATE;
     if (tl > end) break;
@@ -207,30 +232,36 @@ function bakeAutomation(
       const r = evaluateTargetValue(panLane, track, tl);
       if (r) strip.panner.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, r.value)), at);
     }
-  }
-
-  /*
-   * Effect-parameter automation cannot be ramped generically: the effect nodes expose
-   * a params object, not AudioParams. For the bounce we evaluate each lane at the
-   * render start and hold it. This is a known limitation, surfaced in the export
-   * dialog rather than hidden — see ARCHITECTURE.md "Known limitations".
-   */
-  for (const lane of effectLanes) {
-    const r = evaluateTargetValue(lane, track, start);
-    if (!r?.target.effectId || !r.target.paramId) continue;
-    const entry = strip.effects.get(r.target.effectId);
-    const source = track.effects.find((e) => e.id === r.target.effectId);
-    if (!entry || !source) continue;
-    entry.node.update(
-      { ...source, params: { ...source.params, [r.target.paramId]: r.value } },
-      effectCtx,
-    );
+    for (const { lane, targets } of boundEffectLanes) {
+      const r = evaluateTargetValue(lane, track, tl);
+      if (!r) continue;
+      for (const t of targets) {
+        const v = t.map(r.value);
+        if (Number.isFinite(v)) t.param.linearRampToValueAtTime(v, at);
+      }
+    }
   }
 }
 
-/** True when a bounce would silently drop effect automation. Drives an export warning. */
-export function hasEffectAutomation(doc: ProjectDoc): boolean {
-  return doc.tracks.some((t) =>
-    t.automation.some((l) => l.target.startsWith("effect:") && l.points.length > 1),
-  );
+/**
+ * Automation lanes a bounce cannot reproduce, as "Track: Parameter" strings.
+ *
+ * These are parameters with no AudioParam behind them (reverb size rebuilds an impulse
+ * response; saturation drive rebuilds a WaveShaper curve). The UI does not let you
+ * create such a lane any more, but a project saved before that check existed — or one
+ * written by an older build — still can, so the export dialog checks and warns.
+ */
+export function unrenderableAutomation(doc: ProjectDoc): string[] {
+  const out: string[] = [];
+  for (const track of doc.tracks) {
+    for (const lane of track.automation) {
+      if (!lane.target.startsWith("effect:") || lane.points.length < 2) continue;
+      const parsed = parseTarget(lane.target, track);
+      if (!parsed?.effectType || !parsed.paramId) continue;
+      if (!isAutomatable(parsed.effectType, parsed.paramId)) {
+        out.push(`${track.name}: ${parsed.label}`);
+      }
+    }
+  }
+  return out;
 }

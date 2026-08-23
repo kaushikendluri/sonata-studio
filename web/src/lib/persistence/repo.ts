@@ -259,7 +259,7 @@ function migrate(doc: ProjectDoc): ProjectDoc {
 /* ───────────────────────────── import / export ────────────────────────── */
 
 export interface ProjectBundle {
-  kind: "sonata-project";
+  kind: "headroom-project";
   version: number;
   doc: ProjectDoc;
   /** fileId -> base64 audio */
@@ -283,12 +283,12 @@ export async function exportBundle(
       onProgress?.(done / Math.max(1, doc.files.length));
     }
   }
-  return { kind: "sonata-project", version: SCHEMA_VERSION, doc, media };
+  return { kind: "headroom-project", version: SCHEMA_VERSION, doc, media };
 }
 
 export async function importBundle(bundle: ProjectBundle, newIdFn: () => string) {
-  if (bundle?.kind !== "sonata-project" || !bundle.doc) {
-    throw new Error("Not a Sonata project bundle");
+  if (bundle?.kind !== "headroom-project" || !bundle.doc) {
+    throw new Error("Not a Headroom project bundle");
   }
   const doc = migrate(structuredClone(bundle.doc));
   // give the import a fresh id so it never overwrites an existing project

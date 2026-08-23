@@ -43,3 +43,6 @@ venv/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+
+# python venv / build
+server/.venv/

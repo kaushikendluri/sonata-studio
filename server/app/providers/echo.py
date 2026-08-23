@@ -2,7 +2,7 @@
 Dependency-free stub provider.
 
 Exists so the service can be started and its wiring exercised without credentials or
-network access (`SONATA_PROVIDER=echo`). It reports honestly that it is a stub and
+network access (`HEADROOM_PROVIDER=echo`). It reports honestly that it is a stub and
 proposes nothing — it must never look like a working analysis, because a plausible
 fake here would be exactly the failure mode this project is built to avoid.
 """
@@ -16,7 +16,7 @@ from .base import Provider
 
 STUB_NOTE = (
     "This response came from the `echo` stub provider, which does no analysis. "
-    "Set SONATA_PROVIDER=claude with credentials configured, or switch the app back to "
+    "Set HEADROOM_PROVIDER=claude with credentials configured, or switch the app back to "
     "the local analysis engine in Settings › AI."
 )
 

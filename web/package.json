@@ -1,5 +1,5 @@
 {
-  "name": "sonata-studio-web",
+  "name": "headroom-web",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -10,7 +10,10 @@
     "lint": "next lint",
     "verify:dsp": "node scripts/verify-dsp.ts",
     "verify:logic": "node --import ./scripts/alias-hook.mjs scripts/verify-logic.ts",
-    "verify": "npm run typecheck && npm run verify:dsp && npm run verify:logic"
+    "verify:stretch": "node scripts/verify-stretch.ts",
+    "verify:ogg": "node scripts/verify-ogg.ts",
+    "verify:collab": "node --import ./scripts/alias-hook.mjs scripts/verify-collab.ts",
+    "verify": "npm run typecheck && npm run verify:dsp && npm run verify:logic && npm run verify:stretch && npm run verify:ogg && npm run verify:collab"
   },
   "dependencies": {
     "clsx": "^2.1.1",

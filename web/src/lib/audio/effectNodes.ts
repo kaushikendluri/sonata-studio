@@ -1,10 +1,22 @@
 /**
  * Web Audio realizations of the effect definitions.
  *
- * Each builder returns an `EffectNode` with a single `input` and `output`, plus an
- * `update(effect, ctxInfo)` that re-applies parameters onto live AudioParams. We
- * update in place rather than rebuilding, so dragging a knob during playback does
- * not click or drop the audio.
+ * Each builder returns an `EffectNode` with a single `input` and `output`, plus:
+ *
+ *   update(effect, ctx)   re-applies parameters onto live AudioParams. We update in
+ *                         place rather than rebuilding, so dragging a knob during
+ *                         playback does not click or drop the audio.
+ *
+ *   bind(paramId)         exposes the *actual* AudioParam(s) behind a parameter, so
+ *                         automation can be scheduled on the audio clock instead of
+ *                         being written at control rate. This is what makes effect
+ *                         automation render correctly in an offline bounce.
+ *
+ * Some parameters have no AudioParam behind them — saturation drive rebuilds a
+ * WaveShaper curve, reverb size rebuilds an impulse response. Those return `null` from
+ * `bind`, are marked `automatable: false` in the schema, and the UI does not offer to
+ * automate them. That is a real limitation of the node graph, surfaced rather than
+ * papered over.
  */
 
 import type { Effect } from "@/lib/types";
@@ -14,14 +26,30 @@ export interface EffectContext {
   bpm: number;
 }
 
+/**
+ * One parameter can drive several AudioParams (a stereo delay's two damping filters, a
+ * dry/wet pair), and the schema value is not always what the AudioParam wants (dB vs
+ * linear gain), hence the mapping function.
+ */
+export interface ParamTarget {
+  param: AudioParam;
+  map: (value: number) => number;
+}
+
 export interface EffectNode {
   input: AudioNode;
   output: AudioNode;
   update(effect: Effect, ctx: EffectContext): void;
+  /** AudioParams behind a schema parameter, or null when it cannot be automated. */
+  bind(paramId: string, ctx: EffectContext): ParamTarget[] | null;
   dispose(): void;
 }
 
 const dbToGain = (db: number) => Math.pow(10, db / 20);
+const identity = (v: number) => v;
+/** equal-power wet/dry pair, so a mix sweep holds perceived level */
+const wetOf = (mix: number) => Math.sin((Math.max(0, Math.min(1, mix)) * Math.PI) / 2);
+const dryOf = (mix: number) => Math.cos((Math.max(0, Math.min(1, mix)) * Math.PI) / 2);
 
 /** Ramp instead of stepping, so parameter moves never click. */
 function set(param: AudioParam, value: number, ctx: BaseAudioContext, time = 0.02) {
@@ -34,6 +62,11 @@ function set(param: AudioParam, value: number, ctx: BaseAudioContext, time = 0.0
     param.value = value;
   }
 }
+
+const target = (param: AudioParam, map: (v: number) => number = identity): ParamTarget => ({
+  param,
+  map,
+});
 
 /* ─────────────────────────────────── EQ ─────────────────────────────────── */
 
@@ -60,6 +93,20 @@ function buildEq(ctx: BaseAudioContext): EffectNode {
       set(high.gain, high.type === "lowpass" ? 0 : num(e, "highGain"), ctx);
       set(high.Q, num(e, "highQ"), ctx);
     },
+    bind(paramId) {
+      switch (paramId) {
+        case "lowFreq": return [target(low.frequency)];
+        case "lowGain": return [target(low.gain)];
+        case "lowQ": return [target(low.Q)];
+        case "midFreq": return [target(mid.frequency)];
+        case "midGain": return [target(mid.gain)];
+        case "midQ": return [target(mid.Q)];
+        case "highFreq": return [target(high.frequency)];
+        case "highGain": return [target(high.gain)];
+        case "highQ": return [target(high.Q)];
+        default: return null;
+      }
+    },
     dispose() {
       low.disconnect();
       mid.disconnect();
@@ -75,7 +122,7 @@ function buildCompressor(ctx: BaseAudioContext): EffectNode {
   const makeup = ctx.createGain();
   comp.connect(makeup);
 
-  return {
+  const node: EffectNode = {
     input: comp,
     output: makeup,
     update(e) {
@@ -86,14 +133,29 @@ function buildCompressor(ctx: BaseAudioContext): EffectNode {
       set(comp.knee, num(e, "knee"), ctx);
       set(makeup.gain, dbToGain(num(e, "makeup")), ctx);
     },
+    bind(paramId) {
+      switch (paramId) {
+        case "threshold": return [target(comp.threshold)];
+        case "ratio": return [target(comp.ratio)];
+        case "attack": return [target(comp.attack)];
+        case "release": return [target(comp.release)];
+        case "knee": return [target(comp.knee)];
+        case "makeup": return [target(makeup.gain, dbToGain)];
+        default: return null;
+      }
+    },
     dispose() {
       comp.disconnect();
       makeup.disconnect();
     },
   };
+
+  // expose the raw node so the UI can read live gain reduction
+  (node as unknown as { _comp: DynamicsCompressorNode })._comp = comp;
+  return node;
 }
 
-/** Live gain reduction, for the compressor UI meter. -0 dB when not compressing. */
+/** Live gain reduction in dB, for the compressor UI meter. 0 when not compressing. */
 export function compressorReduction(node: EffectNode): number | null {
   const n = (node as unknown as { _comp?: DynamicsCompressorNode })._comp;
   return n ? n.reduction : null;
@@ -162,9 +224,16 @@ function buildReverb(ctx: BaseAudioContext): EffectNode {
       }
       set(predelay.delayTime, num(e, "predelay"), ctx);
       const mix = num(e, "mix");
-      // equal-power crossfade keeps perceived level steady across the mix knob
-      set(wet.gain, Math.sin((mix * Math.PI) / 2), ctx);
-      set(dry.gain, Math.cos((mix * Math.PI) / 2), ctx);
+      set(wet.gain, wetOf(mix), ctx);
+      set(dry.gain, dryOf(mix), ctx);
+    },
+    bind(paramId) {
+      switch (paramId) {
+        case "predelay": return [target(predelay.delayTime)];
+        case "mix": return [target(wet.gain, wetOf), target(dry.gain, dryOf)];
+        // size / decay / damping rebuild the impulse response — no AudioParam exists
+        default: return null;
+      }
     },
     dispose() {
       [input, dry, wet, predelay, conv, output].forEach((n) => n.disconnect());
@@ -202,6 +271,9 @@ function buildDelay(ctx: BaseAudioContext): EffectNode {
   delayR.connect(splitToStereo, 0, 1);
   splitToStereo.connect(wet).connect(output);
 
+  // remembered so `bind("time")` can reproduce the L/R spread
+  let currentSpread = 0.3;
+
   return {
     input,
     output,
@@ -209,9 +281,9 @@ function buildDelay(ctx: BaseAudioContext): EffectNode {
       const sync = str(e, "sync");
       const synced = syncToSeconds(sync, c.bpm);
       const base = synced ?? num(e, "time");
-      const spread = num(e, "spread");
+      currentSpread = num(e, "spread");
       set(delayL.delayTime, Math.min(2.5, base), ctx);
-      set(delayR.delayTime, Math.min(2.5, base * (1 + spread * 0.5)), ctx);
+      set(delayR.delayTime, Math.min(2.5, base * (1 + currentSpread * 0.5)), ctx);
       const fb = num(e, "feedback");
       set(fbL.gain, fb, ctx);
       set(fbR.gain, fb, ctx);
@@ -220,6 +292,24 @@ function buildDelay(ctx: BaseAudioContext): EffectNode {
       const mix = num(e, "mix");
       set(wet.gain, mix, ctx);
       set(dry.gain, 1 - mix * 0.3, ctx); // delay is an add, not a replace
+    },
+    bind(paramId) {
+      switch (paramId) {
+        case "time":
+          return [
+            target(delayL.delayTime, (v) => Math.min(2.5, v)),
+            target(delayR.delayTime, (v) => Math.min(2.5, v * (1 + currentSpread * 0.5))),
+          ];
+        case "feedback":
+          return [target(fbL.gain), target(fbR.gain)];
+        case "damping":
+          return [target(dampL.frequency), target(dampR.frequency)];
+        case "mix":
+          return [target(wet.gain), target(dry.gain, (v) => 1 - v * 0.3)];
+        // spread re-derives the right-channel delay time; automate `time` instead
+        default:
+          return null;
+      }
     },
     dispose() {
       [input, dry, output, splitToStereo, delayL, delayR, fbL, fbR, dampL, dampR, wet].forEach(
@@ -291,6 +381,15 @@ function buildSaturation(ctx: BaseAudioContext): EffectNode {
       set(dry.gain, 1 - mix, ctx);
       set(out.gain, dbToGain(num(e, "output")), ctx);
     },
+    bind(paramId) {
+      switch (paramId) {
+        case "tone": return [target(tone.frequency)];
+        case "output": return [target(out.gain, dbToGain)];
+        case "mix": return [target(wet.gain), target(dry.gain, (v) => 1 - v)];
+        // drive rebuilds the WaveShaper curve — no AudioParam exists
+        default: return null;
+      }
+    },
     dispose() {
       [input, dry, shaper, tone, wet, out].forEach((n) => n.disconnect());
     },
@@ -307,6 +406,9 @@ function buildGain(ctx: BaseAudioContext): EffectNode {
     update(e) {
       set(g.gain, dbToGain(num(e, "gain")), ctx);
     },
+    bind(paramId) {
+      return paramId === "gain" ? [target(g.gain, dbToGain)] : null;
+    },
     dispose() {
       g.disconnect();
     },
@@ -318,7 +420,7 @@ function buildGain(ctx: BaseAudioContext): EffectNode {
 /**
  * Mid/side width. L/R -> M/S is done with gain nodes and an inverter, since
  * ChannelSplitter + arithmetic is the only portable way without an AudioWorklet.
- * Bass-mono is a low-pass on the side channel.
+ * Bass-mono is a high-pass on the side channel.
  */
 function buildWidth(ctx: BaseAudioContext): EffectNode {
   const input = ctx.createGain();
@@ -368,6 +470,13 @@ function buildWidth(ctx: BaseAudioContext): EffectNode {
       const bassMono = num(e, "bassMono");
       set(sideHp.frequency, bassMono <= 0 ? 0 : bassMono, ctx);
     },
+    bind(paramId) {
+      switch (paramId) {
+        case "width": return [target(sideWidth.gain)];
+        case "bassMono": return [target(sideHp.frequency, (v) => (v <= 0 ? 0 : v))];
+        default: return null;
+      }
+    },
     dispose() {
       [
         input,
@@ -405,7 +514,13 @@ export function buildEffectNode(ctx: BaseAudioContext, effect: Effect): EffectNo
       return buildWidth(ctx);
     default: {
       const g = ctx.createGain();
-      return { input: g, output: g, update() {}, dispose: () => g.disconnect() };
+      return {
+        input: g,
+        output: g,
+        update() {},
+        bind: () => null,
+        dispose: () => g.disconnect(),
+      };
     }
   }
 }

@@ -14,18 +14,18 @@ def _csv(name: str, default: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Settings:
-    model: str = os.getenv("SONATA_MODEL", DEFAULT_MODEL)
-    max_tokens: int = int(os.getenv("SONATA_MAX_TOKENS", "16000"))
-    effort: str = os.getenv("SONATA_EFFORT", "high")
-    request_timeout: float = float(os.getenv("SONATA_TIMEOUT", "120"))
+    model: str = os.getenv("HEADROOM_MODEL", DEFAULT_MODEL)
+    max_tokens: int = int(os.getenv("HEADROOM_MAX_TOKENS", "16000"))
+    effort: str = os.getenv("HEADROOM_EFFORT", "high")
+    request_timeout: float = float(os.getenv("HEADROOM_TIMEOUT", "120"))
 
     # Which provider backs the endpoints. "claude" needs credentials; "echo" is a
     # dependency-free stub used by the test suite and for wiring checks.
-    provider: str = os.getenv("SONATA_PROVIDER", "claude")
+    provider: str = os.getenv("HEADROOM_PROVIDER", "claude")
 
     cors_origins: list[str] = field(
         default_factory=lambda: _csv(
-            "SONATA_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+            "HEADROOM_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
         )
     )
 

@@ -1,5 +1,5 @@
 """
-Sonata Studio AI service.
+Headroom AI service.
 
 Implements exactly the contract `web/src/lib/ai/providers/http.ts` calls. Point the app
 at this service in Settings › AI (provider "HTTP endpoint") and every AI request goes
@@ -17,6 +17,7 @@ import logging
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from .collab import room_stats, router as collab_router
 from .config import settings
 from .providers.base import Provider, ProviderError
 from .providers.echo import EchoProvider
@@ -34,9 +35,9 @@ from .schemas import (
 )
 
 logging.basicConfig(level=logging.INFO)
-log = logging.getLogger("sonata")
+log = logging.getLogger("headroom")
 
-app = FastAPI(title="Sonata Studio AI service", version="0.1.0")
+app = FastAPI(title="Headroom AI service", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -61,6 +62,9 @@ def _build_provider() -> Provider:
 
 provider: Provider = _build_provider()
 
+# the collaboration relay is independent of the AI provider — it works with no credentials
+app.include_router(collab_router)
+
 
 @app.exception_handler(ProviderError)
 async def _provider_error(_request, exc: ProviderError):  # type: ignore[no-untyped-def]
@@ -71,11 +75,16 @@ async def _provider_error(_request, exc: ProviderError):  # type: ignore[no-unty
 
 @app.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
+    rooms = room_stats()
+    detail = await provider.health()
+    if rooms:
+        peers = sum(rooms.values())
+        detail += f" · {peers} peer(s) in {len(rooms)} collab room(s)"
     return HealthResponse(
         status="ok",
         model=settings.model,
         provider=provider.name,
-        detail=await provider.health(),
+        detail=detail,
     )
 
 

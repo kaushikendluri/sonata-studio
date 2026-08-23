@@ -86,7 +86,7 @@ Rules:
 """
 
 CHAT_SYSTEM = f"""\
-You are the production assistant inside Sonata Studio, a digital audio workstation.
+You are the production assistant inside Headroom, a digital audio workstation.
 You are talking to the person who made the music that is open in the editor.
 
 {MEASUREMENT_DISCIPLINE}
@@ -110,7 +110,7 @@ dipping the guitars there gives the vocal room without turning anything down" is
 """
 
 MIX_ANALYSIS_SYSTEM = f"""\
-You are a mixing engineer reviewing a mix inside Sonata Studio.
+You are a mixing engineer reviewing a mix inside Headroom.
 
 {MEASUREMENT_DISCIPLINE}
 
@@ -138,7 +138,7 @@ is worse than saying "this measures fine".
 """
 
 ARRANGEMENT_ANALYSIS_SYSTEM = f"""\
-You are a producer reviewing the arrangement of a track inside Sonata Studio.
+You are a producer reviewing the arrangement of a track inside Headroom.
 
 {MEASUREMENT_DISCIPLINE}
 
@@ -163,7 +163,7 @@ do — do not guess at structure from clip positions alone.
 """
 
 GENERATE_SYSTEM = """\
-You are writing MIDI inside Sonata Studio.
+You are writing MIDI inside Headroom.
 
 You are given the project's tempo, key, time signature and existing tracks. Write
 material that fits it.
@@ -188,7 +188,7 @@ to try changing.
 """
 
 EXPLAIN_SYSTEM = f"""\
-You are teaching music production inside Sonata Studio. The person asking has their own
+You are teaching music production inside Headroom. The person asking has their own
 project open, and you may have been given measurements from it.
 
 {MEASUREMENT_DISCIPLINE}

@@ -535,7 +535,7 @@ function StorageSettings() {
             const actions = await repo.allAiActions();
             downloadBlob(
               new Blob([JSON.stringify(actions, null, 2)], { type: "application/json" }),
-              "sonata-ai-feedback.json",
+              "headroom-ai-feedback.json",
             );
             toast({
               kind: "success",

@@ -27,6 +27,14 @@ export interface ParamDef {
   /** exponential controls feel right for frequency/time; linear for dB */
   curve: "linear" | "log";
   format?: (v: number) => string;
+  /**
+   * False when the parameter has no AudioParam behind it — reverb size rebuilds an
+   * impulse response, saturation drive rebuilds a WaveShaper curve. Those cannot be
+   * scheduled on the audio clock, so automating them would not survive an offline
+   * bounce. The UI hides the automate control and the AI validator rejects them,
+   * rather than letting someone draw a lane that silently does nothing on export.
+   */
+  automatable?: boolean;
 }
 
 export interface EnumParamDef {
@@ -109,9 +117,9 @@ export const EFFECT_DEFS: Record<EffectType, EffectDef> = {
     label: "Reverb",
     description: "Convolution reverb driven by a procedurally generated impulse response.",
     params: [
-      { id: "size", label: "Size", min: 0.1, max: 8, default: 1.8, step: 0.05, unit: "s", curve: "log", format: (v) => `${v.toFixed(2)} s` },
-      { id: "decay", label: "Decay", min: 0.5, max: 8, default: 2.5, step: 0.1, unit: "", curve: "linear", format: (v) => v.toFixed(1) },
-      { id: "damping", label: "Damping", min: 200, max: 18000, default: 6000, step: 50, unit: "Hz", curve: "log", format: hz },
+      { id: "size", label: "Size", min: 0.1, max: 8, default: 1.8, step: 0.05, unit: "s", curve: "log", format: (v) => `${v.toFixed(2)} s` , automatable: false },
+      { id: "decay", label: "Decay", min: 0.5, max: 8, default: 2.5, step: 0.1, unit: "", curve: "linear", format: (v) => v.toFixed(1) , automatable: false },
+      { id: "damping", label: "Damping", min: 200, max: 18000, default: 6000, step: 50, unit: "Hz", curve: "log", format: hz , automatable: false },
       { id: "predelay", label: "Pre-delay", min: 0, max: 0.2, default: 0.02, step: 0.001, unit: "s", curve: "linear", format: (v) => ms(v * 1000) },
       { id: "mix", label: "Mix", min: 0, max: 1, default: 0.25, step: 0.01, unit: "", curve: "linear", format: pct },
     ],
@@ -126,7 +134,7 @@ export const EFFECT_DEFS: Record<EffectType, EffectDef> = {
       { id: "time", label: "Time", min: 0.01, max: 2, default: 0.375, step: 0.001, unit: "s", curve: "log", format: (v) => ms(v * 1000) },
       { id: "feedback", label: "Feedback", min: 0, max: 0.95, default: 0.35, step: 0.01, unit: "", curve: "linear", format: pct },
       { id: "damping", label: "Damping", min: 500, max: 18000, default: 7000, step: 50, unit: "Hz", curve: "log", format: hz },
-      { id: "spread", label: "Spread", min: 0, max: 1, default: 0.3, step: 0.01, unit: "", curve: "linear", format: pct },
+      { id: "spread", label: "Spread", min: 0, max: 1, default: 0.3, step: 0.01, unit: "", curve: "linear", format: pct , automatable: false },
       { id: "mix", label: "Mix", min: 0, max: 1, default: 0.2, step: 0.01, unit: "", curve: "linear", format: pct },
     ],
     enums: [
@@ -150,7 +158,7 @@ export const EFFECT_DEFS: Record<EffectType, EffectDef> = {
     label: "Saturation",
     description: "Waveshaping drive with pre-emphasis, from gentle tape to hard clip.",
     params: [
-      { id: "drive", label: "Drive", min: 0, max: 24, default: 4, step: 0.1, unit: "dB", curve: "linear", format: db },
+      { id: "drive", label: "Drive", min: 0, max: 24, default: 4, step: 0.1, unit: "dB", curve: "linear", format: db , automatable: false },
       { id: "tone", label: "Tone", min: 200, max: 16000, default: 6000, step: 50, unit: "Hz", curve: "log", format: hz },
       { id: "output", label: "Output", min: -24, max: 12, default: 0, step: 0.1, unit: "dB", curve: "linear", format: db },
       { id: "mix", label: "Mix", min: 0, max: 1, default: 1, step: 0.01, unit: "", curve: "linear", format: pct },
@@ -215,6 +223,12 @@ export function paramDef(type: EffectType, paramId: string): ParamDef | undefine
 
 export function enumDef(type: EffectType, paramId: string): EnumParamDef | undefined {
   return EFFECT_DEFS[type]?.enums.find((p) => p.id === paramId);
+}
+
+/** Whether a parameter can be scheduled on the audio clock (and so survive a bounce). */
+export function isAutomatable(type: EffectType, paramId: string): boolean {
+  const d = paramDef(type, paramId);
+  return !!d && d.automatable !== false;
 }
 
 export function num(e: Effect, id: string): number {

@@ -132,7 +132,7 @@ export function HomeScreen() {
       const bundle = await repo.exportBundle(doc, true);
       downloadBlob(
         new Blob([JSON.stringify(bundle)], { type: "application/json" }),
-        `${sanitizeFilename(doc.name)}.sonata.json`,
+        `${sanitizeFilename(doc.name)}.headroom.json`,
       );
       toast({ kind: "success", title: `Exported "${doc.name}" with audio`, ttl: 4000 });
     } catch (err) {
@@ -154,7 +154,7 @@ export function HomeScreen() {
           <div className="w-6 h-6 rounded bg-accent-deep border border-accent-dim grid place-items-center">
             <Music4 size={13} className="text-accent" />
           </div>
-          <span className="text-sm font-semibold tracking-tight text-ink-100">Sonata Studio</span>
+          <span className="text-sm font-semibold tracking-tight text-ink-100">Headroom</span>
         </div>
 
         <div className="flex-1 max-w-md relative">

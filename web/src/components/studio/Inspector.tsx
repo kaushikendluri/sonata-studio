@@ -7,6 +7,7 @@ import { useStudio } from "@/state/store";
 import {
   EFFECT_DEFS,
   formatParam,
+  isAutomatable,
   normToParam,
   paramToNorm,
   type ParamDef,
@@ -652,7 +653,7 @@ function EffectParam({
       <div className="flex items-center justify-between">
         <span className="text-[10px] text-ink-400">{def.label}</span>
         <div className="flex items-center gap-1.5">
-          {trackId !== "master" && (
+          {trackId !== "master" && isAutomatable(effect.type, def.id) && (
             <button
               className="text-[9px] text-ink-600 opacity-0 group-hover:opacity-100 hover:text-accent"
               onClick={onAutomate}
@@ -660,6 +661,14 @@ function EffectParam({
             >
               automate
             </button>
+          )}
+          {trackId !== "master" && !isAutomatable(effect.type, def.id) && (
+            <span
+              className="text-[9px] text-ink-700 opacity-0 group-hover:opacity-100"
+              title="This parameter rebuilds the effect's node graph (an impulse response or a waveshaper curve), so it has no AudioParam to schedule and cannot be automated."
+            >
+              no automation
+            </span>
           )}
           <span className="mono text-[10px] text-ink-200">
             {formatParam(effect.type, def.id, value)}

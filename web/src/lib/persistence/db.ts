@@ -15,7 +15,7 @@
  * Everything is promise-wrapped; no external dependency.
  */
 
-const DB_NAME = "sonata-studio";
+const DB_NAME = "headroom";
 const DB_VERSION = 1;
 
 export type StoreName =

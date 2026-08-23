@@ -22,6 +22,7 @@ export function ClipContextMenu({
   const mutate = useStudio((s) => s.mutate);
   const select = useStudio((s) => s.select);
   const setBottomPanel = useStudio((s) => s.setBottomPanel);
+  const process = useStudio((s) => s.processClipAudio);
   const ref = useRef<HTMLDivElement>(null);
 
   const clip = doc.clips.find((c) => c.id === clipId);
@@ -132,17 +133,75 @@ export function ClipContextMenu({
       {clip.kind === "audio" && (
         <>
           <Divider />
-          <Item label="Half speed (½×)" onClick={run("Time stretch", (d) => ops.stretchClip(d, clip.id, 2))} />
-          <Item label="Double speed (2×)" onClick={run("Time stretch", (d) => ops.stretchClip(d, clip.id, 0.5))} />
-          <Item label="Reset speed" onClick={run("Reset speed", (d) => {
-            const c = d.clips.find((x) => x.id === clip.id);
-            if (c && c.kind === "audio") {
-              c.duration = c.duration * c.playbackRate;
-              c.playbackRate = 1;
-            }
-          })} />
+          <Header>Stretch — pitch preserved</Header>
+          <Item
+            label="Half speed (½×)"
+            onClick={() => {
+              void process(clip.id, { timeRatio: 2 });
+              onClose();
+            }}
+          />
+          <Item
+            label="Double speed (2×)"
+            onClick={() => {
+              void process(clip.id, { timeRatio: 0.5 });
+              onClose();
+            }}
+          />
+          <Item
+            label="Fit to loop region"
+            disabled={doc.loopEnd <= doc.loopStart}
+            onClick={() => {
+              const target = doc.loopEnd - doc.loopStart;
+              void process(clip.id, { timeRatio: target / clip.duration });
+              onClose();
+            }}
+          />
+
+          <Header>Pitch — length preserved</Header>
+          <Item
+            label="Up an octave (+12)"
+            onClick={() => {
+              void process(clip.id, { semitones: 12 });
+              onClose();
+            }}
+          />
+          <Item
+            label="Down an octave (−12)"
+            onClick={() => {
+              void process(clip.id, { semitones: -12 });
+              onClose();
+            }}
+          />
+          <Item
+            label="Shift by…"
+            onClick={() => {
+              const raw = prompt("Shift by how many semitones? (−24 to +24)", "2");
+              const n = Number(raw);
+              if (Number.isFinite(n) && n !== 0) {
+                void process(clip.id, { semitones: Math.max(-24, Math.min(24, Math.round(n))) });
+              }
+              onClose();
+            }}
+          />
+
+          <Divider />
+          <Header>Speed — pitch follows</Header>
+          <Item label="Resample ½×" onClick={run("Time stretch", (d) => ops.stretchClip(d, clip.id, 2))} />
+          <Item label="Resample 2×" onClick={run("Time stretch", (d) => ops.stretchClip(d, clip.id, 0.5))} />
+          <Item
+            label="Reset speed"
+            onClick={run("Reset speed", (d) => {
+              const c = d.clips.find((x) => x.id === clip.id);
+              if (c && c.kind === "audio") {
+                c.duration = c.duration * c.playbackRate;
+                c.playbackRate = 1;
+              }
+            })}
+          />
           <div className="px-2.5 py-1 text-[9px] text-ink-500 leading-relaxed">
-            Speed change resamples — pitch follows. Formant-preserving stretch needs the native engine.
+            Stretch and pitch render into a new file (undoable). Resample is a live playback
+            rate — instant, but pitch moves with speed.
           </div>
         </>
       )}

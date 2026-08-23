@@ -1,7 +1,7 @@
 [project]
-name = "sonata-ai-service"
+name = "headroom-ai-service"
 version = "0.1.0"
-description = "AI service for Sonata Studio — implements the provider contract the web app calls."
+description = "AI service for Headroom — implements the provider contract the web app calls."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",

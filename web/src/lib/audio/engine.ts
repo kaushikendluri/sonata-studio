@@ -5,7 +5,7 @@
  *   - own the AudioContext and the live channel-strip graph
  *   - schedule audio clips and MIDI notes ahead of the audio clock
  *   - report a playhead position derived from the audio clock (never from rAF/Date)
- *   - drive automation at control rate
+ *   - drive automation onto the real AudioParams, the same ones the bounce ramps
  *   - meter every channel
  *   - capture input for recording
  *
@@ -563,9 +563,14 @@ export class AudioEngine {
   }
 
   /**
-   * Control-rate automation. Runs at TICK_MS (40 Hz) which is well above the rate at
-   * which fader/param moves are audible as steps, and `setTargetAtTime` smooths between
-   * updates. Sample-accurate automation would need an AudioWorklet — see ARCHITECTURE.md.
+   * Automation, evaluated at TICK_MS (40 Hz) and written to the same AudioParams the
+   * offline bounce ramps — `bind()` on each effect node — so live playback and export
+   * follow identical paths rather than two implementations that can drift.
+   *
+   * What is quantised here is how often a new *target* is computed, not the resulting
+   * signal: `setTargetAtTime` interpolates between targets on the audio clock. That is
+   * inaudible for fader, filter and gain moves. Audio-rate modulation (FM, ring
+   * modulation) would need AudioWorklet-based effects — see ARCHITECTURE.md §8.
    */
   private applyAutomation() {
     if (!this.doc || !this.ctx) return;
@@ -607,7 +612,30 @@ export class AudioEngine {
           const entry = strip.effects.get(effectId);
           const source = track.effects.find((e) => e.id === effectId);
           if (!entry || !source) continue;
-          entry.node.update({ ...source, params: { ...source.params, ...overrides } }, effectCtx);
+          /*
+           * Write straight to the bound AudioParams — the same ones the offline bounce
+           * ramps — so live playback and export follow identical paths. Only parameters
+           * with no AudioParam behind them fall back to rebuilding the node, and those
+           * cannot be automated in the first place.
+           */
+          let fallback: Record<string, number> | null = null;
+          for (const [paramId, value] of Object.entries(overrides)) {
+            const targets = entry.node.bind(paramId, effectCtx);
+            if (targets?.length) {
+              for (const t of targets) {
+                const mapped = t.map(value);
+                if (Number.isFinite(mapped)) {
+                  t.param.setTargetAtTime(mapped, this.ctx.currentTime, 0.01);
+                }
+              }
+            } else {
+              fallback ??= {};
+              fallback[paramId] = value;
+            }
+          }
+          if (fallback) {
+            entry.node.update({ ...source, params: { ...source.params, ...fallback } }, effectCtx);
+          }
         }
       }
     }

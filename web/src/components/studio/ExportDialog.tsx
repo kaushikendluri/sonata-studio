@@ -5,8 +5,16 @@ import { AlertTriangle, Check, Download, Loader2, Pause, Play, X } from "lucide-
 import clsx from "clsx";
 import { useStudio } from "@/state/store";
 import { getEngine } from "@/lib/audio/engine";
-import { hasEffectAutomation, projectDuration, renderProject } from "@/lib/audio/render";
-import { downloadBlob, encodeWav, sanitizeFilename, type WavBitDepth } from "@/lib/audio/encode";
+import { projectDuration, renderProject, unrenderableAutomation } from "@/lib/audio/render";
+import {
+  checkOpusSupport,
+  downloadBlob,
+  encodeOpus,
+  encodeWav,
+  OPUS_SAMPLE_RATE,
+  sanitizeFilename,
+  type WavBitDepth,
+} from "@/lib/audio/encode";
 import { createEffect } from "@/lib/audio/effects";
 import {
   bandSpectrum,
@@ -49,14 +57,22 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const toast = useStudio((s) => s.toast);
 
   const [tab, setTab] = useState<Tab>("export");
+  const [format, setFormat] = useState<"wav" | "opus">("wav");
   const [bitDepth, setBitDepth] = useState<WavBitDepth>(24);
+  const [bitrate, setBitrate] = useState(192000);
+  const [opusOk, setOpusOk] = useState<boolean | null>(null);
   const [rangeChoice, setRangeChoice] = useState<RangeChoice>("project");
   const [stems, setStems] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
 
+  // ask the browser whether it can actually encode Opus rather than assuming
+  useEffect(() => {
+    void checkOpusSupport(bitrate).then(setOpusOk);
+  }, [bitrate]);
+
   const range = resolveRange(doc, selection, rangeChoice);
-  const effectAutomationWarning = hasEffectAutomation(doc);
+  const unrenderable = unrenderableAutomation(doc);
 
   const buffers = useCallback(() => {
     const engine = getEngine();
@@ -73,6 +89,32 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
     setProgress(0.05);
     try {
       const map = buffers();
+
+      if (format === "opus") {
+        // Opus only operates at 48 kHz, so render there rather than resampling after
+        const rendered = await renderProject(doc, map, {
+          range,
+          sampleRate: OPUS_SAMPLE_RATE,
+          tail: 2,
+          bypassMaster: false,
+          trackIds: null,
+          onProgress: (f) => setProgress(f * 0.4),
+        });
+        const blob = await encodeOpus(rendered, {
+          bitrate,
+          onProgress: (f) => setProgress(0.4 + f * 0.6),
+        });
+        downloadBlob(blob, `${sanitizeFilename(doc.name)}.opus`);
+        toast({
+          kind: "success",
+          title: "Export complete",
+          detail: `${formatTime(rendered.duration, false)} · Opus ${Math.round(bitrate / 1000)} kbps · ${(blob.size / 1048576).toFixed(1)} MB`,
+          ttl: 6000,
+        });
+        onClose();
+        return;
+      }
+
       if (stems) {
         const tracks = doc.tracks.filter((t) => t.kind === "audio" || t.kind === "midi");
         let done = 0;
@@ -174,43 +216,99 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
               </div>
 
               <div>
-                <label className="label block mb-1.5">Bit depth</label>
+                <label className="label block mb-1.5">Format</label>
                 <select
                   className="select w-full"
-                  value={bitDepth}
-                  onChange={(e) => setBitDepth(Number(e.target.value) as WavBitDepth)}
+                  value={format}
+                  onChange={(e) => setFormat(e.target.value as "wav" | "opus")}
                 >
-                  <option value={16}>16-bit PCM</option>
-                  <option value={24}>24-bit PCM</option>
-                  <option value={32}>32-bit float</option>
+                  <option value="wav">WAV — uncompressed</option>
+                  <option value="opus" disabled={opusOk === false}>
+                    Opus {opusOk === false ? "— unsupported here" : "— compressed"}
+                  </option>
                 </select>
-                <div className="text-2xs text-ink-500 mt-1">
-                  WAV at {(doc.sampleRate / 1000).toFixed(1)} kHz
-                </div>
+
+                {format === "wav" ? (
+                  <>
+                    <select
+                      className="select w-full mt-2"
+                      value={bitDepth}
+                      onChange={(e) => setBitDepth(Number(e.target.value) as WavBitDepth)}
+                    >
+                      <option value={16}>16-bit PCM</option>
+                      <option value={24}>24-bit PCM</option>
+                      <option value={32}>32-bit float</option>
+                    </select>
+                    <div className="text-2xs text-ink-500 mt-1">
+                      {(doc.sampleRate / 1000).toFixed(1)} kHz
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <select
+                      className="select w-full mt-2"
+                      value={bitrate}
+                      onChange={(e) => setBitrate(Number(e.target.value))}
+                    >
+                      <option value={96000}>96 kbps</option>
+                      <option value={128000}>128 kbps</option>
+                      <option value={192000}>192 kbps</option>
+                      <option value={256000}>256 kbps</option>
+                      <option value={320000}>320 kbps</option>
+                    </select>
+                    <div className="text-2xs text-ink-500 mt-1">Rendered at 48 kHz</div>
+                  </>
+                )}
               </div>
             </div>
 
             <label className="flex items-center gap-2 text-2xs text-ink-200">
-              <input type="checkbox" checked={stems} onChange={(e) => setStems(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={stems}
+                disabled={format === "opus"}
+                onChange={(e) => setStems(e.target.checked)}
+              />
               Export stems — one file per track, master chain bypassed
+              {format === "opus" && <span className="text-ink-500">(WAV only)</span>}
             </label>
 
-            {effectAutomationWarning && (
+            {unrenderable.length > 0 && (
               <div className="panel p-2.5 border-warn/40 bg-warn/5 flex items-start gap-2">
                 <AlertTriangle size={12} className="text-warn mt-0.5 shrink-0" />
                 <div className="text-2xs text-ink-300 leading-relaxed">
-                  This project automates effect parameters. The offline bounce holds those at their
-                  value at the render start rather than following the lane — volume and pan
-                  automation <em>do</em> render correctly. This is a known limitation of the browser
-                  engine, documented in ARCHITECTURE.md.
+                  <strong className="text-ink-100">
+                    {unrenderable.length} automation lane
+                    {unrenderable.length > 1 ? "s" : ""} cannot be rendered
+                  </strong>
+                  <div className="mt-1">{unrenderable.join(", ")}</div>
+                  <div className="mt-1 text-ink-400">
+                    These parameters rebuild the effect&apos;s node graph rather than driving an
+                    AudioParam, so they are held at their value at the render start. Every other
+                    automation lane — volume, pan and all bound effect parameters — renders exactly
+                    as you hear it.
+                  </div>
                 </div>
               </div>
             )}
 
             <div className="panel p-2.5 text-2xs text-ink-400 leading-relaxed">
-              The bounce is rendered through the same graph you hear — identical effect chain, sends,
-              routing and master. MP3/AAC are not offered because the browser has no encoder for
-              them; encoding those requires the backend render service.
+              The bounce is rendered through the same graph you hear — identical effect chain,
+              sends, routing, automation and master.
+              {format === "opus" && opusOk && (
+                <>
+                  {" "}
+                  Opus is encoded by the browser and wrapped in an Ogg container written here.
+                </>
+              )}
+              {opusOk === false && (
+                <>
+                  {" "}
+                  This browser exposes no WebCodecs audio encoder, so only WAV is available.
+                </>
+              )}{" "}
+              MP3 is not offered: no browser exposes an MP3 encoder, and shipping one would mean
+              bundling a large decoder port or quietly handing you a WAV.
             </div>
 
             {busy === "export" && (
@@ -236,7 +334,7 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
             </button>
             <button className="btn btn-primary" onClick={() => void doExport()} disabled={!!busy}>
               {busy === "export" ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-              {stems ? "Export stems" : "Export WAV"}
+              {stems ? "Export stems" : format === "opus" ? "Export Opus" : "Export WAV"}
             </button>
           </div>
         )}

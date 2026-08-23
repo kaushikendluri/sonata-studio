@@ -3,7 +3,7 @@ import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 
 export const metadata: Metadata = {
-  title: "Sonata Studio",
+  title: "Headroom",
   description: "An AI music production environment that understands your project.",
 };
 

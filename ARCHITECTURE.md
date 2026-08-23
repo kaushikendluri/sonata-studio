@@ -156,6 +156,23 @@ paths for natural widening. Stereo width does mid/side arithmetic with gain node
 inverter, since that is the only portable way without an AudioWorklet. Every parameter write
 uses `setTargetAtTime`, so knob moves never click.
 
+### Automation binds to real AudioParams
+
+Each effect exposes `bind(paramId)`, returning the actual `AudioParam`(s) behind a schema
+parameter. Both the live engine and the offline bounce write through it, which is what makes
+an exported automation move identical to the one you heard.
+
+Two wrinkles the interface has to absorb. One schema parameter can drive *several*
+AudioParams — a stereo delay has two damping filters, a wet/dry pair is two gains — so
+`bind` returns a list. And the schema value is not always what the AudioParam wants: makeup
+gain is in dB, the node wants linear, and a reverb mix is one number that becomes an
+equal-power sine/cosine pair. So each binding carries a mapping function alongside its
+param.
+
+Parameters with nothing to bind to return `null` and are marked `automatable: false` in the
+schema, which propagates to the UI, the validator and the export warning without any of
+them special-casing effect types.
+
 ### Metering
 
 Meters read `AnalyserNode`s directly inside a `requestAnimationFrame` loop and paint to
@@ -259,49 +276,133 @@ verification harness.
 
 ---
 
-## 6. Known limitations
+## 6. Time and pitch
 
-**Effect-parameter automation is not baked into offline bounces.** Volume and pan render
-correctly as scheduled `AudioParam` ramps. Effect parameters can't be ramped generically
-because effect nodes expose a params object, not `AudioParam`s — so the bounce holds them at
-their value at render start. The export dialog detects affected projects and warns. Fixing
-this properly means AudioWorklet-based effects that expose real `AudioParam`s.
+`lib/audio/timestretch.ts` implements WSOLA (Waveform Similarity Overlap-Add). Plain
+overlap-add at a changed hop rate produces a phase discontinuity at every splice — the
+warbly, phasey sound of naive stretching. WSOLA lets each analysis frame slide within a
+small search window and picks the offset whose waveform best continues what was already
+written, so period alignment survives the splice and pitch and formants come with it.
 
-**Automation runs at control rate (40 Hz), not sample rate.** `setTargetAtTime` smooths
-between updates, so it is inaudible for fader and knob moves, but it is not sample-accurate.
-Same fix: AudioWorklet.
+Two decisions worth recording:
 
-**Time-stretch is resampling.** Pitch follows speed. The UI labels it that way.
+**The similarity search runs on the channel sum, and the chosen offsets are applied to
+every channel identically.** Deciding per channel would move the channels relative to each
+other by up to the search radius, which collapses or smears the stereo image. The
+verification harness asserts that identical input channels stay sample-identical.
+
+**Correlation is normalized.** Without normalizing, the search is biased toward loud
+regions, so a quiet passage next to a loud one always splices at the loud end — audible as
+a stutter.
+
+A phase vocoder would smear transients less on tonal material and more on percussive
+material, and costs an FFT per frame. WSOLA is the better default for a DAW's
+general-purpose "make this fit".
+
+Processing renders into a **new file in the project** rather than becoming a playback
+parameter. WSOLA cannot run inside the real-time graph, and the alternative — a cache of
+derived buffers keyed by (file, ratio, semitones), invalidated on every parameter change
+and rebuilt asynchronously before playback and before every render — is a large amount of
+machinery to make a destructive operation look non-destructive. Printing it keeps the
+original file in the project, so undo is instant and nothing is lost.
+
+## 7. Collaboration
+
+Entity-level last-writer-wins with a Lamport clock, not a CRDT. The reasoning:
+
+A DAW document is a set of independently-owned entities — tracks, clips, sections — not a
+shared linear buffer. The conflict that actually happens in a session is "two people edited
+different tracks", which entity-level merge handles perfectly. The conflict a CRDT is
+designed for — concurrent edits interleaved within one value — is rare here and, for the
+one place it genuinely occurs (notes inside a MIDI clip), is left unmerged and documented
+rather than half-solved.
+
+What the merge guarantees, and what `scripts/verify-collab.ts` asserts:
+
+- **Convergence.** Peers applying the same changes in different orders reach identical
+  documents. Ties at equal clocks break on peer id — arbitrary, but *consistent*, which is
+  what makes convergence hold.
+- **Idempotence.** Re-delivering a change set after a reconnect is a no-op.
+- **Invariant repair.** A partial merge can produce a document the audio graph cannot
+  build — a send pointing at a bus another peer deleted, a clip whose track is gone. Every
+  merge runs `repairReferences` afterwards.
+
+Two things the session layer must get right, both of which are easy to get wrong:
+
+- Remote merges are not re-broadcast, or two peers ping-pong forever.
+- Remote merges do not enter the undo stack. Undo means "undo what *I* did"; a
+  collaborator's edit landing in your history would make Ctrl-Z silently revert their work.
+
+The relay (`server/app/collab.py`) is deliberately dumb — it forwards envelopes and knows
+nothing about documents. Conflict resolution lives in the client because that is where the
+document, the undo history and the audio graph already are; a merging relay would be a
+second implementation of the merge rules to keep in sync with the first.
+
+Two transports implement one interface. BroadcastChannel covers other tabs and windows with
+no server at all, which is genuinely useful (two monitors) and makes the whole sync path
+testable without infrastructure. WebSocket covers other machines.
+
+## 8. Known limitations
+
+**No VST3/AU, and this one is not closeable in a browser.** Those plugins are native
+binaries with their own threading and UI models; no web API can load them. What is done
+instead is to shape the effect schema so a native host reports the same structure — a
+single declaration driving UI, graph, automation targets and validation — so adding plugin
+support in the desktop build is a new `EffectNode` implementation rather than a rewrite of
+everything above it.
+
+**No accounts, cloud sync or billing.** Everything is local. These need infrastructure that
+cannot be stood up and verified here, and the project's own rule applies: a stubbed auth
+endpoint that always returns success is worse than no auth endpoint.
+
+**MP3/AAC export.** No browser exposes an MP3 encoder. Opus is exposed through WebCodecs
+and is a better codec at every bitrate, so that is what ships, with an Ogg muxer written
+here (`lib/audio/ogg.ts`) because WebCodecs emits bare packets and a bare packet stream is
+not a file. AAC would need an MP4 muxer, which is not written.
+
+**Four effect parameters cannot be automated** — reverb size, decay and damping rebuild an
+impulse response; saturation drive rebuilds a WaveShaper curve. None has an AudioParam to
+schedule. They are marked `automatable: false` in the schema, which propagates
+automatically: the inspector hides the automate control, the AI validator rejects lanes
+targeting them, and the export dialog warns about any that survive from an older project.
+Every other parameter is bound to its real AudioParam and ramped on the audio clock, in
+both live playback and the offline bounce.
+
+**Automation is evaluated at 60 Hz in the bounce and 40 Hz live**, then ramped between
+points. Because the ramps are scheduled on the audio clock the *result* is sample-accurate
+interpolation; what is quantised is how often a new target is computed, which is inaudible
+for fader and filter moves. Genuinely sample-accurate parameter modulation (audio-rate FM,
+for instance) needs AudioWorklet-based effects.
+
+**Collaboration does not merge inside a MIDI clip.** Entity-level last-writer-wins is
+correct and convergent for the conflict that actually happens — two people editing
+different tracks — and deterministic for two people editing the same clip, but "same clip"
+resolves to one peer's version rather than merging note by note. Note-level merge needs a
+real CRDT.
 
 **Buffer size is not settable.** Browsers expose `latencyHint`, a hint, not a buffer size.
-Real control needs the native path below.
 
-**No VST3/AU.** The architecture is shaped for it; the bridge doesn't exist.
+**Opus export was not exercised end to end.** The container is verified by parsing it back
+(40 checks); the encoder is the browser's and needs a browser to run.
 
-**Collaboration is single-user.** Notes persist per project. There is no presence, no CRDT,
-no sync. The panel says so rather than rendering fake collaborators.
+## 9. Where this goes
 
-**No accounts, cloud storage or billing.** Everything is local. There is no billing page
-because nothing is billed.
+**Native desktop (Tauri + a Rust/C++ audio engine).** The remaining unlock: real device
+selection, controllable buffer sizes, audio-rate parameter modulation, and VST3/AU hosting —
+the one limitation that genuinely cannot be closed on the web. The document model is already
+transport-agnostic (plain JSON, and the graph builder is a pure function of it), and the
+effect schema already describes plugins the way a native host would report them, so this is
+a new `EffectNode` implementation rather than a rewrite of anything above it.
 
-**MP3/AAC export is not offered.** No browser encoder exists; offering it would mean faking
-it or silently exporting WAV.
+**Backend persistence.** Postgres for projects and versions, object storage for audio.
+`lib/persistence/repo.ts` is the only module that talks to IndexedDB; swapping it for an API
+client is the whole migration. Accounts gate this, and accounts are the part worth doing
+properly rather than stubbing.
 
-**The backend has never been executed.** Python was unavailable on the build machine.
-
----
-
-## 7. Where this goes
-
-**Native desktop (Tauri + Rust/C++ audio engine).** This is the unlock for most of the
-limitations above: real device selection, controllable buffer sizes, sample-accurate
-automation, VST3/AU hosting, and time-stretch that preserves formants. The document model is
-already transport-agnostic — it is JSON, and the graph builder is a pure function of it — so
-the engine can be replaced without touching the UI.
-
-**Backend.** Postgres for projects and versions, object storage for audio, Redis for
-presence, WebSockets for real-time collaboration. `lib/persistence/repo.ts` is the only
-module that talks to IndexedDB; swapping it for an API client is the whole migration.
+**Note-level collaborative editing.** The current merge is entity-level, so two people
+editing the same MIDI clip resolve to one version. Merging note by note needs a CRDT over
+the note set — tractable, since notes are an unordered set with stable ids rather than a
+sequence, which avoids the hard part of text CRDTs.
 
 **Music model.** The data needed to train one is already being produced: project structure,
 the measurements taken at each decision point, the suggestions made, and — most valuably —
